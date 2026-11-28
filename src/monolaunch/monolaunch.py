@@ -41,6 +41,7 @@ __all__ = [
     "group", "node", "include", "master",
     "set_param", "load_param", "get_value",
     "PathWithJPointer", "TypedPathWithJPointer",
+    "Link", "TypedLink",
     "load_logger", "set_logger",
     "remap", "set_env",
     "machine",
@@ -48,6 +49,8 @@ __all__ = [
     "as_bool", "set_strict",
 ]
 
+Link = PathWithJPointer
+TypedLink = TypedPathWithJPointer
 
 # JSON + Path
 JSONWithPath = Union[None, JSON, Path, List["JSONWithPath"], Dict[str, "JSONWithPath"]]
