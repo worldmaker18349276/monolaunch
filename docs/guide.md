@@ -102,10 +102,10 @@ config: !merge
 
 Merge rules (applied recursively):
 
-- `null` is an empty slot: `null <> x = x <> null = x`.
-- scalar <> scalar: later wins.
-- map <> map: union, merging shared keys.
-- seq <> seq: merged *by index*, zip-longest.
+- `null` is an empty slot: `null ⋄ x = x ⋄ null = x`.
+- scalar ⋄ scalar: later wins.
+- map ⋄ map: union, merging shared keys.
+- seq ⋄ seq: merged *by index*, zip-longest.
 - Different non-null types: later wins.
 
 Consequences for your design:
@@ -115,8 +115,9 @@ Consequences for your design:
 - Never put different types in one field; after merging it becomes garbage. Model alternatives as a tag plus one field per alternative:
   ```yaml
   camera_type: "real"
-  real: {...}
-  virtual: null
+  camera:
+    real: {...}
+    virtual: null
   ```
 
 See [Monoparam: Merge](./monoparam.md#merge) for the full rules and examples.
@@ -124,15 +125,34 @@ See [Monoparam: Merge](./monoparam.md#merge) for the full rules and examples.
 
 ### 4. Use maps, not sequences
 
-Sequences merge by position, which is wrong for most data:
+Sequences merge by position, which is wrong for most data. First decide what you *expect* a merge to do, then pick the representation that gives that result:
 
-| You want to represent                          | With a sequence                                                     | Do this instead                                    |
-| ---------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------- |
-| A set of flags                                 | `["a", "b"]` merges into `["c", "b"]`: order-dependent garbage      | A map as a set: `{a: true, b: true}`               |
-| A list of references (sockets)                 | Element positions are merged; length can't be validated             | One string: `"1,2,3"`                              |
-| An ordered pipeline                            | Element positions are merged; length can't be validated             | One string: `"decimate,median,bilateral"`          |
-| A list of configs (cameras)                    | Can't remove one or replace all; can't address one by name          | A map keyed by name: `{front: {...}, rear: {...}}` |
-| A vector with ambiguous meaning (quaternion)   | Is it `xyzw` or `wxyz`?                                             | `{x: .., y: .., z: .., w: ..}`                     |
+| You want to represent                             | Expected merge                             | With a sequence                                                              | Do this instead                                        |
+| ------------------------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------- | ------------------------------------------------------ |
+| A set of flags                                    | **Union**: `{a, b}` ⋄ `{c}` → `{a, b, c}`  | `["a", "b"]` merged with `["c"]` gives `["c", "b"]`: order-dependent garbage | A map as a set: `{a: true, b: true}`                   |
+| A selection of IDs (e.g. which sensors to enable) | **Replace**: `1,2,3` ⋄ `4,5` → `4,5`       | `[1, 2, 3]` merged with `[4, 5]` gives `[4, 5, 3]`: a stale element survives, and the length can't be validated | One string: `"4,5"` |
+| A list of configs (cameras)                       | **Union by name**: overlay adds `top` or tweaks `front`; the rest is untouched | Can't add, remove or address one by name | A map keyed by name: `{front: {...}, rear: {...}}`     |
+| A vector with ambiguous meaning (quaternion)      | always appear in full struct, no different | Is it `xyzw` or `wxyz`?                                                      | `{x: .., y: .., z: .., w: ..}`                         |
+
+**Hint: a list of configs where the overlay should *replace* the list.** Combine the "selection of IDs" and "list of configs" approaches. Put all definitions in a map keyed by name (merged as a union), and select which ones are used with a single string (merged by replace).
+
+```yaml
+cameras:                      # definitions: union on merge
+  front: {device: /dev/video0, fps: 30}
+  rear:  {device: /dev/video1, fps: 30}
+  top:   {device: /dev/video2, fps: 15}
+active_cameras: "front,rear"  # selection: replaced on merge
+```
+
+Why each representation gives the expected result:
+
+- **Map as set / map keyed by name** → maps merge as a union, and shared keys are merged recursively.
+- **String** → a scalar, and scalars are replaced by the later one. Use this when the whole value is atomic: it makes sense only as a whole, and a partial override would be meaningless.
+
+Two caveats follow from the merge rules, since you can't delete keys:
+
+- To "remove" a flag or a camera in an overlay, don't try to delete it. Give the entry an explicit switch (`{a: false}` or `front: {enabled: false}`).
+- If an overlay must replace a whole map rather than union with it, make it a field of a different alternative (see the tag-plus-alternatives pattern in section 3).
 
 Rule of thumb: **no sequences. If you must, scalars only. The one real exception is matrices** (`[[1, 0], [0, 1]]` beats `{m00: 1, ...}`).
 
@@ -140,7 +160,7 @@ Other type hygiene:
 
 - yaml is used as JSON: map keys are strings, and anchors/aliases (`&`, `*`) are not allowed. `.nan` and `.inf` are accepted, but avoid them.
 - Keep a field's type stable across all files. `1` vs `1.0` vs `"1"` will bite when parsed in a node.
-- Don't encode structure in strings unless the value is atomic from a configuration perspective (the filter-order case).
+- Don't encode structure in strings unless the value is atomic from a configuration perspective.
 
 
 ### 5. Reference files as resources
