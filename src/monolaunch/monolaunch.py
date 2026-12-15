@@ -873,6 +873,7 @@ def node(*, name: str = "", pkg: str = "", type: Union[str, Path],
          output: Literal["log", "screen"] = "log", cwd: Literal["ROS_HOME", "node"] = "ROS_HOME",
          args: Sequence[Any] = (), respawn: bool = False, respawn_delay: float = 30.0,
          clear_params: bool = False, required: bool = False, launch_prefix: Sequence[Any] = ()) -> Node:
+    # BUG: when args contains $(...) -> RLException: Unknown substitution command [...]
     if output not in ("log", "screen"):
         raise TypeError(f"output should be one of log, screen")
     if cwd not in ("ROS_HOME", "node"):

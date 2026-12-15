@@ -16,5 +16,6 @@ install(PROGRAMS
   scripts/setup_logger.py
   scripts/with_roscore.py
   scripts/exec.sh
+  scripts/machine_run.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
