@@ -462,6 +462,10 @@ def set_strict():
 
 # -- primitive value types ----------------------------------------------------
 
+def escape_dollar(e: str) -> str:
+    if "$(" not in e: return e
+    return f"$(eval {e!r})"
+
 @dataclass
 class Include:
     file: str
@@ -511,20 +515,20 @@ class Include:
         el_ = ET.Element("group")
         el_.append(machine_xml)
         for f, t in self.remap.items():
-            r = ET.SubElement(el_, "remap"); r.set("from", f); r.set("to", t)
+            r = ET.SubElement(el_, "remap"); r.set("from", escape_dollar(f)); r.set("to", escape_dollar(t))
 
         attrs: Dict[str, str] = {}
         attrs["file"] = self.file
         if self.clear_params:
             attrs["clear_params"] = "true"
         if self.ns:
-            attrs["ns"] = _join_ns(self.ns)
+            attrs["ns"] = escape_dollar(_join_ns(self.ns))
         el = ET.Element("include", attrs)
 
         for k, v in self.env.items():
-            e = ET.SubElement(el, "env"); e.set("name", k); e.set("value", str(v))
+            e = ET.SubElement(el, "env"); e.set("name", escape_dollar(k)); e.set("value", escape_dollar(str(v)))
         for k, v in self.args.items():
-            e = ET.SubElement(el, "arg"); e.set("name", k); e.set("value", str(v))
+            e = ET.SubElement(el, "arg"); e.set("name", escape_dollar(k)); e.set("value", escape_dollar(str(v)))
         el_.append(el)
         return el_
 
@@ -585,27 +589,27 @@ class Node:
         attrs: Dict[str, str] = {}
 
         if self.ns:
-            attrs["ns"] = _join_ns(self.ns)
+            attrs["ns"] = escape_dollar(_join_ns(self.ns))
 
-        attrs["name"] = self.name
-        attrs["pkg"] = self.pkg
-        attrs["type"] = self.type
-        if self.output != "log": attrs["output"] = self.output
-        if self.cwd != "ROS_HOME": attrs["cwd"] = self.cwd
+        attrs["name"] = escape_dollar(self.name)
+        attrs["pkg"] = escape_dollar(self.pkg)
+        attrs["type"] = escape_dollar(self.type)
+        if self.output != "log": attrs["output"] = escape_dollar(self.output)
+        if self.cwd != "ROS_HOME": attrs["cwd"] = escape_dollar(self.cwd)
         if self.args:
-            attrs["args"] = shlex.join(str(a) for a in self.args)
+            attrs["args"] = escape_dollar(shlex.join(str(a) for a in self.args))
 
-        if self.machine:       attrs["machine"] = self.machine.name
-        if self.respawn:       attrs["respawn"] = "true"; attrs["respawn_delay"] = str(self.respawn_delay)
+        if self.machine:       attrs["machine"] = escape_dollar(self.machine.name)
+        if self.respawn:       attrs["respawn"] = "true"; attrs["respawn_delay"] = escape_dollar(str(self.respawn_delay))
         if self.clear_params:  attrs["clear_params"] = "true"
         if self.required:      attrs["required"] = "true"
-        if self.launch_prefix: attrs["launch-prefix"] = shlex.join(str(a) for a in self.launch_prefix)
+        if self.launch_prefix: attrs["launch-prefix"] = escape_dollar(shlex.join(str(a) for a in self.launch_prefix))
 
         el = ET.Element("node", attrs)
         for k, v in self.env.items():
-            e = ET.SubElement(el, "env"); e.set("name", k); e.set("value", str(v))
+            e = ET.SubElement(el, "env"); e.set("name", escape_dollar(k)); e.set("value", escape_dollar(str(v)))
         for f, t in self.remap.items():
-            r = ET.SubElement(el, "remap"); r.set("from", f); r.set("to", t)
+            r = ET.SubElement(el, "remap"); r.set("from", escape_dollar(f)); r.set("to", escape_dollar(t))
         return el
 
 @dataclass
@@ -637,9 +641,9 @@ class Master:
 
     def to_xml(self) -> ET.Element:
         attrs: Dict[str, str] = {}
-        attrs["mode"] = self.mode
+        attrs["mode"] = escape_dollar(self.mode)
         if self.machine:
-            attrs["machine"] = self.machine.name
+            attrs["machine"] = escape_dollar(self.machine.name)
         el = ET.Element("master", attrs)
         return el
 
@@ -684,11 +688,11 @@ class MachineCtx:
 
     def to_xml(self, default: bool = False) -> ET.Element:
         attrs: Dict[str, str] = {}
-        attrs["name"] = self.name
-        attrs["address"] = self.machine.address
-        if self.machine.env_loader:  attrs["env-loader"] = shlex.join(self.machine.env_loader)
-        if self.machine.user:        attrs["user"] = self.machine.user
-        if self.machine.password:    attrs["password"] = self.machine.password
+        attrs["name"] = escape_dollar(self.name)
+        attrs["address"] = escape_dollar(self.machine.address)
+        if self.machine.env_loader:  attrs["env-loader"] = escape_dollar(shlex.join(self.machine.env_loader))
+        if self.machine.user:        attrs["user"] = escape_dollar(self.machine.user)
+        if self.machine.password:    attrs["password"] = escape_dollar(self.machine.password)
         attrs["default"] = "true" if default else "false"
         el = ET.Element("machine", attrs)
         return el
