@@ -625,6 +625,7 @@ def _include_constructor(loader: ExYAMLLoader, node: yaml.nodes.Node) -> TaggedJ
     with open(subfilepath, 'r') as f:
         subloader = type(loader)(f)
         subloader.set_filepath(subfilepath)
+        subloader.set_raw(loader.raw)
         try:
             data = cast(TaggedJSON, subloader.get_single_data())
         finally:
