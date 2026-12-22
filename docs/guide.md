@@ -11,9 +11,10 @@ The short version:
 1. Split configuration by purpose, one file per concern.
 2. Aggregate everything with `!include` into a single entry file.
 3. Specialize with `!merge` instead of copying and editing.
-4. Use maps, not sequences, and keep values type-stable.
-5. Reference files with `!resource`, never with bare paths.
-6. Describe the structure with a JSON schema.
+4. Make optional settings explicit with an `enable` switch.
+5. Use maps, not sequences, and keep values type-stable.
+6. Reference files with `!resource`, never with bare paths.
+7. Describe the structure with a JSON schema.
 
 
 ### 1. Split by purpose
@@ -111,7 +112,7 @@ Merge rules (applied recursively):
 Consequences for your design:
 
 - An overlay only states what differs. A variant file that duplicates the base defeats the purpose.
-- You can set a field to `null` in an overlay to say "nothing here", but you cannot *delete* a key. So keep optional parts as `null` in the base rather than absent in some variants.
+- You cannot *delete* a key, and `null` in an overlay means "no change", not "nothing here" (`x ⋄ null = x`). So an optional part can't be switched off by nulling it; give it an explicit switch instead (see [Make optional settings explicit](#4-make-optional-settings-explicit)).
 - Never put different types in one field; after merging it becomes garbage. Model alternatives as a tag plus one field per alternative:
   ```yaml
   camera_type: "real"
@@ -123,7 +124,28 @@ Consequences for your design:
 See [Monoparam: Merge](./monoparam.md#merge) for the full rules and examples.
 
 
-### 4. Use maps, not sequences
+### 4. Make optional settings explicit
+
+A feature that can be turned off is a map with an `enable` switch beside its settings. Never let `null`, `{}`, `""` or a missing key mean "off":
+
+```yaml
+recorder:               # not `recorder: null`, `recorder: {}` or `path: ""`
+  enable: false
+  path: "bags/"
+  topics: "odom,imu"
+```
+
+Why:
+
+- **An overlay can switch it off.** `null`, missing keys and `{}` change nothing in a merge (`x ⋄ null = x`), but a scalar replaces, so `recorder: {enable: false}` turns off what the base turned on.
+- **"Off" differs from "on with defaults".** The schema fills absent and `null` fields with defaults, so emptiness can't be told apart at the node.
+- **Settings survive while disabled.** Turning the feature on again is a one-word change, and the resolved yaml still shows what it would use.
+- **The launch script checks one typed boolean:** `get_value(setting / "recorder" / "enable", bool)`.
+
+Give `enable` an explicit `default` in the schema (usually `false`), so a base that doesn't mention the feature leaves it off. The same switch is how an overlay "removes" one entry of a map keyed by name (`front: {enable: false}`).
+
+
+### 5. Use maps, not sequences
 
 Sequences merge by position, which is wrong for most data. First decide what you *expect* a merge to do, then pick the representation that gives that result:
 
@@ -151,7 +173,7 @@ Why each representation gives the expected result:
 
 Two caveats follow from the merge rules, since you can't delete keys:
 
-- To "remove" a flag or a camera in an overlay, don't try to delete it. Give the entry an explicit switch (`{a: false}` or `front: {enabled: false}`).
+- To "remove" a flag or a camera in an overlay, don't try to delete it. Give the entry an explicit switch (`{a: false}` or `front: {enable: false}`).
 - If an overlay must replace a whole map rather than union with it, make it a field of a different alternative (see the tag-plus-alternatives pattern in section 3).
 
 Rule of thumb: **no sequences. If you must, scalars only. The one real exception is matrices** (`[[1, 0], [0, 1]]` beats `{m00: 1, ...}`).
@@ -163,7 +185,7 @@ Other type hygiene:
 - Don't encode structure in strings unless the value is atomic from a configuration perspective.
 
 
-### 5. Reference files as resources
+### 6. Reference files as resources
 
 A bare path string in config is meaningless on another machine. Mark files with `!resource` so the resolver can rewrite and synchronize them:
 
@@ -180,7 +202,7 @@ A bare path string in config is meaningless on another machine. Mark files with 
 See [Monolaunch: Resource](./monolaunch.md#resource) and [Monoparam: Resource](./monoparam.md#resource).
 
 
-### 6. Describe it with a schema
+### 7. Describe it with a schema
 
 Add a schema so that typos and type mistakes surface at launch time, not inside a node:
 
@@ -266,7 +288,7 @@ Guidelines:
 - **Use special fields to query structure.** `__keys__` (keys of a map), `__len__` (length of a seq) and `__class__` (type name) are enough for most loops. Since you keep cameras in a map keyed by name, iterating over `__keys__` is the natural way to spawn one node each. Append `__self__` to escape a field that really is named like a special one.
 - **Pass a type to `get_value`** (`get_value(link, int)`) so a mismatch fails at generation, not inside a node.
 - **Attach the schema to the `Link`** (`with_schema`). Then `get_value` and `load_param` fill absent or `null` fields with the right defaults. Keep defaults in the schema, not as magic numbers in the script.
-- **A `!resource` value comes back as the original uri**, not the rewritten one on the parameter server. See [Reference files as resources](#5-reference-files-as-resources).
+- **A `!resource` value comes back as the original uri**, not the rewritten one on the parameter server. See [Reference files as resources](#6-reference-files-as-resources).
 - **Redistribute, don't duplicate.** The same frame id or topic name can be read once from the feature config and handed to many nodes. That is the point of the single-entry config.
 
 
