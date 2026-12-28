@@ -29,6 +29,7 @@ from collections import ChainMap
 import sys
 import os
 import shlex
+import shutil
 from uuid import uuid4
 import yaml
 from monolaunch.yaml_utils import JSON, FieldAccessError, JPointer, JSONScalar, JsonPath, PathWithJPointer, TypedPathWithJPointer
@@ -1202,6 +1203,12 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
             return lambda: exit(0)
         if dry_run > 0:
             cmd = (*cmd, f"dry_run:={dry_run}")
+        elif not os.environ.get("NO_RELAUNCH_WITH_ROSCORE", "") and (roslaunch_path := shutil.which("roslaunch")):
+            # roslaunch creates its log dir before parsing the launch file, so relaunching
+            # through with_roscore.py from inside roslaunch would leave a stray log dir
+            os.environ["NO_RELAUNCH_WITH_ROSCORE"] = "1"
+            with_roscore = find("monolaunch") + "/scripts/with_roscore.py"
+            cmd = (with_roscore, "--filename", str(launch_filepath), roslaunch_path, *cmd[1:])
         print("start launch:\n" + shlex.join(cmd))
         return lambda: os.execvp(cmd[0], cmd)
 
