@@ -1086,7 +1086,12 @@ def generate(launch_func: Callable[[], None], launch_filepath: Path, need_regen:
 
         # add resource loader
         if param:
-            sync_resources_expr = f"__import__('monolaunch.monoresource').monoresource.sync(resolved_param + '#/$sync_resources')"
+            launch_el.append(ET.Element("arg", dict(name="sync_skip", default="false")))
+            launch_el.append(ET.Element("arg", dict(name="sync_compress", default="true")))
+            sync_resources_expr = (
+                "__import__('monolaunch.monoresource').monoresource.sync("
+                "resolved_param + '#/$sync_resources', compress=sync_compress, skip=sync_skip)"
+            )
             launch_el.append(ET.Element("arg", dict(name="sync_resources_expr", default=sync_resources_expr)))
             launch_el.append(ET.Element("arg", dict(name="sync_resources", default="$(eval eval(sync_resources_expr))")))
 
@@ -1161,10 +1166,25 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
         action="store_true",
         help="increase output verbosity during generation phase"
     )
+    argparser.add_argument(
+        "--skip-sync",
+        action="store_true",
+        help="skip syncing resources, assuming they are already up to date on all machines"
+    )
+    argparser.add_argument(
+        "--no-sync-compress",
+        action="store_true",
+        help="do not compress data when syncing resources (rsync -z is on by default for WiFi)"
+    )
     if "-h" in sys.argv or "--help" in sys.argv:
         argparser.print_help()
     args, unknown = argparser.parse_known_args()
     dry_run = int(args.dry_run)
+    sync_args: Tuple[str, ...] = ()
+    if args.skip_sync:
+        sync_args += ("sync_skip:=true",)
+    if args.no_sync_compress:
+        sync_args += ("sync_compress:=false",)
     verbose = bool(args.gen_verbose)
     need_regen = not bool(os.environ.get("NO_REGEN_WITH_LOCAL_ENV_LOADER", ""))
     os.environ["NO_REGEN_WITH_LOCAL_ENV_LOADER"] = "1"
@@ -1197,7 +1217,7 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
             print("regenerate launch file with local env-loader:\n" + shlex.join(cmd))
             return lambda: os.execvp(cmd[0], cmd)
 
-        cmd = ("roslaunch", str(launch_filepath), *sys.argv[1:])
+        cmd = ("roslaunch", str(launch_filepath), *sys.argv[1:], *sync_args)
         if dry_run == 1:
             print("will not execute because --dry-run=1:\n" + shlex.join(cmd))
             return lambda: exit(0)

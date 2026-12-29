@@ -242,39 +242,69 @@ def _rsync_ssh_accept_new() -> List[str]:
     return ["-e", shlex.join(["ssh", "-o", "StrictHostKeyChecking=accept-new", *_ssh_mux_opts()])]
 
 
-def rsync(source: str, destination: str, machine: Machine, check_only: bool):
-    dst_parent = str(Path(destination).parent)
+def _run_rsync(
+    machine: Machine, sources: List[str], destination: str, check_only: bool, compress: bool,
+    files_from: Optional[str] = None,
+):
+    """
+    files are compared by size and mtime (not --checksum), so unchanged resources are skipped
+    without reading their content on either side.
+    """
     host_prefix = machine.host_prefix()
     destination_with_host = host_prefix + destination
+    label = "\n  ".join(sources) if files_from is not None else sources[0]
 
     extra: List[str] = _rsync_ssh_accept_new()
+    if compress:
+        extra += ["-z"]
+    if files_from is not None:
+        # --files-from implies --relative but turns off the recursion of -a
+        extra += ["-r", "--from0", f"--files-from={files_from}"]
     if not check_only:
+        # with --files-from the destination is the root that the relative paths are created under
+        dst_dir = destination if files_from is not None else str(Path(destination).parent)
         if host_prefix:
-            # create the parent dir on the remote side as part of the rsync connection
-            extra += ["--rsync-path", f"mkdir -p {shlex.quote(dst_parent)} && rsync"]
+            # create the dir on the remote side as part of the rsync connection
+            extra += ["--rsync-path", f"mkdir -p {shlex.quote(dst_dir)} && rsync"]
         else:
-            Path(dst_parent).mkdir(parents=True, exist_ok=True)
+            Path(dst_dir).mkdir(parents=True, exist_ok=True)
 
+    source_args = ["/"] if files_from is not None else sources
     password_args = machine.password_args()
     if check_only:
-        print(f"check transfer {source} -> {destination_with_host}")
+        print(f"check transfer -> {destination_with_host}:\n  {label}")
         result = subprocess.run([
             *password_args,
-            "rsync", "-azn", "--checksum", "--itemize-changes", "--del",
+            "rsync", "-an", "--itemize-changes", "--del",
             *extra,
-            source, destination_with_host,
+            *source_args, destination_with_host,
         ], stdout=subprocess.PIPE, text=True, check=True)
         if result.stdout.strip():
             print(result.stdout)
-            raise ValueError(f"resource need to be transferred: {source} -> {destination_with_host}")
+            raise ValueError(f"resource need to be transferred -> {destination_with_host}:\n  {label}")
     else:
-        print(f"transfer {source} -> {destination_with_host}")
+        print(f"transfer -> {destination_with_host}:\n  {label}")
         subprocess.run([
             *password_args,
-            "rsync", "-avz", "--checksum",
+            "rsync", "-av",
             *extra,
-            source, destination_with_host,
+            *source_args, destination_with_host,
         ], check=True)
+
+def rsync(source: str, destination: str, machine: Machine, check_only: bool, compress: bool = True):
+    _run_rsync(machine, [source], destination, check_only, compress)
+
+def rsync_mirrored(sources: List[str], destination_root: str, machine: Machine, check_only: bool, compress: bool = True):
+    """
+    transfer every absolute source path to destination_root + source path in one rsync call,
+    so the per-call cost (process spawn, ssh channel, remote rsync startup) is paid once.
+    """
+    if len(sources) == 1:
+        return rsync(sources[0], destination_root + sources[0].rstrip("/"), machine, check_only, compress)
+    with tempfile.NamedTemporaryFile("w", prefix="mlsync-", suffix=".list") as f:
+        f.write("".join(s.lstrip("/") + "\0" for s in sources))
+        f.flush()
+        _run_rsync(machine, sources, destination_root + "/", check_only, compress, files_from=f.name)
 
 def back_rsync(source: str, destination: str, machine: Machine):
     Path(source).parent.mkdir(parents=True, exist_ok=True)
@@ -374,7 +404,18 @@ class SyncInfo:
         
         return res
 
-def sync(params_link: str):
+def _mirrored_root(source: str, destination: str) -> Optional[str]:
+    """return root if destination == root + source (source absolute), otherwise None"""
+    source = os.path.normpath(source)
+    destination = os.path.normpath(destination)
+    if not source.startswith("/") or source == "/":
+        return None
+    root = destination[:-len(source)]
+    if not root or not destination.endswith(source):
+        return None
+    return root
+
+def sync(params_link: str, compress: bool = True, skip: bool = False):
     """
     load resources to given paths under remote machines.
 
@@ -385,7 +426,12 @@ def sync(params_link: str):
       machine: machine://user:pswd@addr/path/to/env_loader.sh?arg=arg1&arg=arg2
     ...
     ```
+    compress: compress data during transfer (rsync -z); worth it on WiFi, not on wired gigabit.
+    skip: do nothing, assuming resources on all machines are already up to date.
     """
+    if skip:
+        print(f"skip syncing resources: {params_link}")
+        return
     print(f"sync resources: {params_link}")
     # group by machine so each machine needs only one env expansion
     by_machine: Dict[Machine, List[SyncInfo]] = {}
@@ -396,11 +442,18 @@ def sync(params_link: str):
     with ssh_multiplexing():
         for machine, group in by_machine.items():
             destinations = remote_expandvars_many(machine, [i.destination for i in group])
+            batches: Dict[Tuple[str, bool], List[str]] = {}
             for info, expanded_destination in zip(group, destinations):
                 expanded_source = expandvars(info.source)
                 if Path(expanded_source).is_dir():
                     expanded_source = str(Path(expanded_source)) + "/"
-                rsync(expanded_source, expanded_destination, machine, info.check_only)
+                root = _mirrored_root(expanded_source, expanded_destination)
+                if root is None:
+                    rsync(expanded_source, expanded_destination, machine, info.check_only, compress)
+                else:
+                    batches.setdefault((root, info.check_only), []).append(expanded_source)
+            for (root, check_only), sources in batches.items():
+                rsync_mirrored(sources, root, machine, check_only, compress)
 
 @contextlib.contextmanager
 def prun(name: str, command: Sequence[str], force_exit: bool = False, exit_timeout: float = 10, **kwargs: Any):
