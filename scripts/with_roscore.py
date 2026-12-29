@@ -117,7 +117,11 @@ def main():
         print("[with_roscore] master mode is start, but master is already online")
         sys.exit(1)
 
-    roscore = master.command(["roscore"], tt=True)
+    if "--skip-log-check" in command:
+        # `roscore` rejects --skip-log-check, but it is only `roslaunch --core` with its own option parser
+        roscore = master.command(["roslaunch", "--core", "--skip-log-check"], tt=True)
+    else:
+        roscore = master.command(["roscore"], tt=True)
     command[1:1] = ["--wait"] # force to wait my roscore
     command = local.command(command)
     try:
