@@ -33,6 +33,28 @@ Use `--dry-run` to stop early:
 | `--dry-run 3`  | resources are synchronized                                                                           |
 | `--dry-run -1` | synchronizes the latest logs according to the latest generated launch file (it does not generate a new one) |
 
+Other options:
+
+| Option               | Effect                                                                                                         |
+| -------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--relaunch`         | skips generation and runs the last generated launch file in the current working directory                      |
+| `--reuse-resolved`   | loads the last resolved yaml instead of resolving parameters again, if none of the files it depends on changed |
+| `--skip-sync`        | skips resource synchronization, assuming resources on all machines are up to date                              |
+| `--no-sync-compress` | transfers resources without compression (compression is on by default, which helps on WiFi)                    |
+| `--gen-verbose`      | prints full warnings with stack traces during generation                                                       |
+
+Options can be combined: `--relaunch --reuse-resolved --skip-sync` starts the last launch with almost no preparation. Each one trusts that something has not changed, so drop it when the trust no longer holds: `--relaunch` uses the old launch script output, `--skip-sync` the old resources. `--reuse-resolved` checks for itself: it compares the checksums of all yaml and schema files that the resolved yaml was built from, and resolves again if any differ. It does not notice changes to monolaunch itself.
+
+The parameters of the launch function become command line options, so the script doesn't need its own `argparse`:
+
+```python
+@launch
+def main(config: str, rate: float = 10.0, mock: bool = False):
+    ...
+```
+
+gives `--config STR` (required, because it has no default), `--rate FLOAT` and `--mock`. Supported annotations are `str` (also the default without annotation), `int`, `float` and `bool`. A `bool` becomes a flag, or `--no-<name>` if it defaults to `True`. Underscores in names become dashes. Remaining arguments are passed to `roslaunch`. With `--relaunch` the launch function is not called, but its options are still parsed and dropped, so they never reach `roslaunch`. Parsing `sys.argv` inside the launch function breaks `--relaunch` for the same reason.
+
 Keep in mind that monolaunch is a launch file *generator*: you are constructing a launch file, not launching nodes directly. Only a few operations happen in the launch phase:
 
 - `load_param` and `load_logger` only record which file will be loaded. The yaml files are actually loaded in the launch phase.
@@ -497,6 +519,8 @@ with machine_1:
         set_param({"file": Path(file_path)})  # synced to the machine of node_1, that is, machine_1
 ```
 
+Synchronization uses `rsync`, comparing files by size and modification time, so unchanged resources are skipped without reading them. Resources whose destination mirrors their source path (the usual `ros_home://resources/sync/...`) are sent to each machine in a single `rsync` call.
+
 We warn when a synchronized resource uri is assigned to the private namespace of a node on a different machine, but we can't enforce this practice: `set_param` and `load_param` can also be used elsewhere, and checking would require looking into every included yaml file.
 
 monoparam rewrites local file uris as `ros_home://<path relative to ROS_HOME>`. To use such a resource in a node, read the resolved uri from the parameter server and prepend `$ROS_HOME/` to the relative path. This needs manual decoding; third-party libraries such as rviz model markers can't understand it. The decoding is necessary because there is no universal path that works on every machine. `$ROS_HOME` is clearly the best place for runtime data, but its location depends on the runtime environment.
@@ -520,8 +544,8 @@ The following are technical details of the implementation. They rely on roslaunc
 
 **Abusing `$(eval ...)`.** Complex work is done through `$(eval ...)`, which is possible because roslaunch fails to ban dunders and builtins (`/opt/ros/noetic/lib/python3/dist-packages/roslaunch/substitution_args.py`, lines 298 and 343). It is used for:
 
-- `monoparam.to_resolved`: resolves the collected parameter file and returns the resolved file, which is loaded via `<rosparam>`. Arg evaluation happens before parameter loading; this should be fine.
-- `monoresource.sync`: synchronizes resources to each machine. Arg evaluation happens before nodes launch.
+- `monoparam.to_resolved`: resolves the collected parameter file and returns the resolved file, which is loaded via `<rosparam>`. Arg evaluation happens before parameter loading; this should be fine. The checksums of its dependencies are recorded in the field `$monoparam_depends`; the arg `reuse_resolved` (set by `--reuse-resolved`) returns the previous file when they all match.
+- `monoresource.sync`: synchronizes resources to each machine. Arg evaluation happens before nodes launch. The args `sync_skip` and `sync_compress` (set by `--skip-sync` and `--no-sync-compress`) are passed to it.
 - **Getting the filename of the generated launch file.** roslaunch's substitution has a `dirname` function but no `filename` function, so we take the variable `filename` from the closure context of the `dirname` function. This breaks if that implementation changes.
 - **Relaunching with roscore.** `$(eval ...)` calls `os.execv` to rerun roslaunch with the same command prefixed by `with_roscore.py --filename <filename>`. This is the absurd technique that lets the launch file start roscore. I checked the roslaunch source, and it should work for the latest ROS Noetic.
 

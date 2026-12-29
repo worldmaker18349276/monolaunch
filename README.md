@@ -96,18 +96,13 @@ Clean and readable. You can also use the converter `launch_converter.py` (writte
 
 ### 3. The entry point
 
-To make the script launchable, write a main function:
+To make the script launchable, write a main function. Its parameters become command line options (`config` becomes `--config`):
 
 ```python
 @launch
-def main():
-    import argparse
-    argparser = argparse.ArgumentParser()
-    argparser.add_argument("--config")
-    args = argparser.parse_args()
-
+def main(config: str):
     with machine("machine://localhost/wks/devel/setup.bash?=setup", name="local"):
-        config = Link.parse(args.config)
+        config = Link.parse(config)
         vins_config = config / "vins"
         rosconsole_config = Path(get_value(config / "rosconsole", str))
         vehicle_name = get_value(config / "vehicle_name", str)

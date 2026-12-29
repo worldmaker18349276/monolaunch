@@ -1029,13 +1029,13 @@ AUTO_RELAUNCH_WITH_ROSCORE_EXPR = """
 )
 """
 
-def generate(launch_func: Callable[[], None], launch_filepath: Path, need_regen: bool = True) -> Path:
+def generate(launch_func: Callable[..., None], launch_filepath: Path, need_regen: bool = True, func_kwargs: Optional[Dict[str, Any]] = None) -> Path:
     with _with_ctx():
         ctx().need_regen = need_regen
         ctx().params_filepath = launch_filepath.parent / f"{launch_filepath.stem}.yaml"
 
         try:
-            launch_func()
+            launch_func(**(func_kwargs or {}))
         except _Regenerate:
             if not need_regen:
                 raise RuntimeError("WTF!?")
@@ -1142,14 +1142,45 @@ def generate(launch_func: Callable[[], None], launch_filepath: Path, need_regen:
 
         return launch_filepath
 
-def launch(launch_func: Callable[[], None]) -> Any:
+def launch(launch_func: Callable[..., None]) -> Any:
     if launch_func.__globals__["__name__"] != "__main__":
         return launch_func
     # only run on main
     cmd = _launch(launch_func)
     cmd()
 
-def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
+def _func_argparser(launch_func: Callable[..., None], required: bool) -> argparse.ArgumentParser:
+    """
+    build command line options from the parameters of launch_func, e.g. `def f(config: str)` -> `--config`.
+    a parameter without default is a required option, unless required is false.
+    supported annotations: str (or none), int, float, bool (a flag, `--no-<name>` if it defaults to true).
+    """
+    argparser = argparse.ArgumentParser(
+        add_help=False, description=inspect.getdoc(launch_func), formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    group = argparser.add_argument_group(f"options of {launch_func.__name__}()")
+    for name, param in inspect.signature(launch_func).parameters.items():
+        if param.kind not in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+            raise TypeError(f"{launch_func.__name__}(): parameter {name} must be passable by keyword")
+        option = "--" + name.replace("_", "-")
+        annotation = str if param.annotation is inspect.Parameter.empty else param.annotation
+        has_default = param.default is not inspect.Parameter.empty
+        if annotation is bool:
+            if has_default and param.default:
+                group.add_argument("--no-" + name.replace("_", "-"), dest=name, action="store_false")
+            else:
+                group.add_argument(option, dest=name, action="store_true")
+        elif annotation in (str, int, float):
+            group.add_argument(
+                option, dest=name, type=annotation, metavar=annotation.__name__.upper(),
+                required=required and not has_default,
+                default=param.default if has_default else None,
+            )
+        else:
+            raise TypeError(f"{launch_func.__name__}(): unsupported annotation of parameter {name}: {annotation}")
+    return argparser
+
+def _launch(launch_func: Callable[..., None]) -> Callable[[], None]:
     argparser = argparse.ArgumentParser(add_help=False)
     argparser.add_argument(
         "--dry-run",
@@ -1187,10 +1218,20 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
         action="store_true",
         help="load the last resolved yaml instead of resolving it again, if none of its source files changed"
     )
-    if "-h" in sys.argv or "--help" in sys.argv:
+    show_help = "-h" in sys.argv or "--help" in sys.argv
+    if show_help:
         argparser.print_help()
     args, unknown = argparser.parse_known_args()
     dry_run = int(args.dry_run)
+
+    # options of launch_func are parsed even when it is not called (--relaunch, --dry-run=-1),
+    # so that they are never passed on to roslaunch
+    func_argparser = _func_argparser(launch_func, required=not (show_help or args.relaunch or dry_run == -1))
+    if show_help:
+        func_argparser.print_help()
+        return lambda: exit(0)
+    func_args, unknown = func_argparser.parse_known_args(unknown)
+    func_kwargs: Dict[str, Any] = vars(func_args)
     launch_args: Tuple[str, ...] = ()
     if args.skip_sync:
         launch_args += ("sync_skip:=true",)
@@ -1227,7 +1268,7 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
         warnings.showwarning = showwarning
     
         try:
-            launch_filepath = generate(launch_func=launch_func, launch_filepath=launch_filepath, need_regen=need_regen)
+            launch_filepath = generate(launch_func=launch_func, launch_filepath=launch_filepath, need_regen=need_regen, func_kwargs=func_kwargs)
         except Exception:
             traceback.print_exc()
             return lambda: exit(1)

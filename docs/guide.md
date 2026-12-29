@@ -440,6 +440,8 @@ Stop the script early, and read the intermediate result at each stage:
 
 If a value is wrong, the resolved yaml (also saved to the log dir) is the first thing to read. If a value didn't update, check whether it went through `get_value` into `set_param`, env or args: it is frozen at generation until you generate again.
 
+To restart faster when only some stages need to rerun, skip the others with `--relaunch` (no generation), `--reuse-resolved` (no resolving if the yaml files are unchanged) and `--skip-sync` (no resource synchronization). See [Process](./monolaunch.md#process).
+
 
 ### Quick reference
 
