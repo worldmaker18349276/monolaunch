@@ -1073,9 +1073,10 @@ def generate(launch_func: Callable[[], None], launch_filepath: Path, need_regen:
                 name="source_param_pointer",
                 default="$(arg filename)#xpointer(/launch/rosparam[@param='/'])",
             )))
+            launch_el.append(ET.Element("arg", dict(name="reuse_resolved", default="false")))
             launch_el.append(ET.Element("arg", dict(
                 name="resolved_param_expr",
-                default="__import__('monolaunch.monoparam').monoparam.to_resolved(source_param_pointer)",
+                default="__import__('monolaunch.monoparam').monoparam.to_resolved(source_param_pointer, reuse=reuse_resolved)",
             )))
             launch_el.append(ET.Element("arg", dict(name="resolved_param", default="$(eval eval(resolved_param_expr))")))
 
@@ -1176,15 +1177,27 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
         action="store_true",
         help="do not compress data when syncing resources (rsync -z is on by default for WiFi)"
     )
+    argparser.add_argument(
+        "--relaunch",
+        action="store_true",
+        help="run the last generated launch file without regenerating it"
+    )
+    argparser.add_argument(
+        "--reuse-resolved",
+        action="store_true",
+        help="load the last resolved yaml instead of resolving it again, if none of its source files changed"
+    )
     if "-h" in sys.argv or "--help" in sys.argv:
         argparser.print_help()
     args, unknown = argparser.parse_known_args()
     dry_run = int(args.dry_run)
-    sync_args: Tuple[str, ...] = ()
+    launch_args: Tuple[str, ...] = ()
     if args.skip_sync:
-        sync_args += ("sync_skip:=true",)
+        launch_args += ("sync_skip:=true",)
     if args.no_sync_compress:
-        sync_args += ("sync_compress:=false",)
+        launch_args += ("sync_compress:=false",)
+    if args.reuse_resolved:
+        launch_args += ("reuse_resolved:=true",)
     verbose = bool(args.gen_verbose)
     need_regen = not bool(os.environ.get("NO_REGEN_WITH_LOCAL_ENV_LOADER", ""))
     os.environ["NO_REGEN_WITH_LOCAL_ENV_LOADER"] = "1"
@@ -1197,6 +1210,12 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
         cmd = ("rosrun", "monolaunch", "sync_latest_logs.py", "--launch", str(launch_filepath))
         print("synchronize latest logs because --dry-run=-1:\n" + shlex.join(cmd))
         return lambda: os.execvp(cmd[0], cmd)
+
+    if args.relaunch:
+        if not launch_filepath.exists():
+            print(f"no generated launch file to relaunch: {launch_filepath}", file=sys.stderr)
+            return lambda: exit(1)
+        return _roslaunch(launch_filepath, dry_run, launch_args)
 
     with warnings.catch_warnings():
         def showwarning(message: Warning, category: Type[Warning], filename: Any, lineno: Any, file:Any=None, line:Any=None):
@@ -1217,20 +1236,23 @@ def _launch(launch_func: Callable[[], None]) -> Callable[[], None]:
             print("regenerate launch file with local env-loader:\n" + shlex.join(cmd))
             return lambda: os.execvp(cmd[0], cmd)
 
-        cmd = ("roslaunch", str(launch_filepath), *sys.argv[1:], *sync_args)
-        if dry_run == 1:
-            print("will not execute because --dry-run=1:\n" + shlex.join(cmd))
-            return lambda: exit(0)
-        if dry_run > 0:
-            cmd = (*cmd, f"dry_run:={dry_run}")
-        elif not os.environ.get("NO_RELAUNCH_WITH_ROSCORE", "") and (roslaunch_path := shutil.which("roslaunch")):
-            # roslaunch creates its log dir before parsing the launch file, so relaunching
-            # through with_roscore.py from inside roslaunch would leave a stray log dir
-            os.environ["NO_RELAUNCH_WITH_ROSCORE"] = "1"
-            with_roscore = find("monolaunch") + "/scripts/with_roscore.py"
-            cmd = (with_roscore, "--filename", str(launch_filepath), roslaunch_path, *cmd[1:])
-        print("start launch:\n" + shlex.join(cmd))
-        return lambda: os.execvp(cmd[0], cmd)
+    return _roslaunch(launch_filepath, dry_run, launch_args)
+
+def _roslaunch(launch_filepath: Path, dry_run: int, extra_args: Tuple[str, ...]) -> Callable[[], None]:
+    cmd = ("roslaunch", str(launch_filepath), *sys.argv[1:], *extra_args)
+    if dry_run == 1:
+        print("will not execute because --dry-run=1:\n" + shlex.join(cmd))
+        return lambda: exit(0)
+    if dry_run > 0:
+        cmd = (*cmd, f"dry_run:={dry_run}")
+    elif not os.environ.get("NO_RELAUNCH_WITH_ROSCORE", "") and (roslaunch_path := shutil.which("roslaunch")):
+        # roslaunch creates its log dir before parsing the launch file, so relaunching
+        # through with_roscore.py from inside roslaunch would leave a stray log dir
+        os.environ["NO_RELAUNCH_WITH_ROSCORE"] = "1"
+        with_roscore = find("monolaunch") + "/scripts/with_roscore.py"
+        cmd = (with_roscore, "--filename", str(launch_filepath), roslaunch_path, *cmd[1:])
+    print("start launch:\n" + shlex.join(cmd))
+    return lambda: os.execvp(cmd[0], cmd)
 
 TABSIZE = 4
 

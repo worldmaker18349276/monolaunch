@@ -2406,24 +2406,67 @@ def parse_jpointer_or_xpointer(path: Union[str, Path, PathWithJPointer, PathWith
     else:
         raise ValueError(f"unknown file type: {path}")
 
+def extracted_path_of(filepath: Path) -> Path:
+    """path that to_resolved extracts an embedded or partial yaml of filepath into"""
+    return filepath.parent / f"{filepath.stem}.extracted.yaml"
+
+def resolved_path_of(filepath: Path) -> Path:
+    """path that to_resolved writes the resolved yaml of filepath into"""
+    return filepath.parent / f"{filepath.stem}.resolved.yaml"
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return ""
+
+def _stale_reason(resolved_path: Path) -> Optional[str]:
+    """
+    check "$monoparam_depends" of a resolved yaml against current files.
+    returns None if every dependency is unchanged, otherwise the reason why it cannot be reused.
+    """
+    try:
+        # use CSafeLoader (c version of SafeLoader) to save time
+        data = yaml.load(resolved_path.read_text(), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except FileNotFoundError:
+        return "file not found"
+    except yaml.YAMLError as e:
+        return f"cannot parse: {e}"
+    depends = data.get("$monoparam_depends") if isinstance(data, dict) else None
+    if not isinstance(depends, list) or not depends:
+        return "no $monoparam_depends recorded"
+    for depend in cast(List[JSON], depends):
+        if not isinstance(depend, dict):
+            return "invalid $monoparam_depends"
+        path = depend.get("path")
+        sha256 = depend.get("sha256")
+        if not isinstance(path, str) or not isinstance(sha256, str):
+            return "invalid $monoparam_depends"
+        if _sha256(Path(path)) != sha256:
+            return f"{path} changed"
+    return None
+
 @raises(ResolveWarningGroup,
         IncompatibleMergeWarning, SchemaUnknownTypeWarning, SchemaTypeMismatchWarning,
         SchemaMetadataParseWarning,
         FieldAccessWarning, SchemaFieldAccessWarning,
         ManualSyncResourceWarning, SyncResourceUnknownRuntimeWarning, SyncResourceSourceNotAbsoluteWarning,
         RootIsNotMapWarning, SyncFileNotReadyWarning)
-def to_resolved(source_path: Union[str, Path, PathWithJPointer, PathWithXPointer], skip_empty: bool = True, aggregate_sync_resources: bool = True) -> str:
+def to_resolved(source_path: Union[str, Path, PathWithJPointer, PathWithXPointer], skip_empty: bool = True, aggregate_sync_resources: bool = True, reuse: bool = False) -> str:
     """
     resolve yaml file, save as {name}.resolved.yaml, returns resolved yaml file path.
 
     if skip_empty is true, null and empty mapping will be skipped.
     if aggregate_sync_resources is true, it will append field "$sync_resources" at the root.
+    the checksums of all files the result depends on are recorded in field "$monoparam_depends".
+    if reuse is true and none of them changed since the last resolve, the last resolved yaml is returned as is.
     """
     
     source_path = parse_jpointer_or_xpointer(source_path)
 
     if isinstance(source_path, PathWithXPointer):
-        extracted_path = source_path.filepath.parent / f"{source_path.filepath.stem}.extracted.yaml"
+        extracted_path = extracted_path_of(source_path.filepath)
         print(f"yaml is embeded in a xml, extract into {extracted_path}", file=sys.stderr)
         elem = source_path.get()
         if elem is None:
@@ -2432,7 +2475,7 @@ def to_resolved(source_path: Union[str, Path, PathWithJPointer, PathWithXPointer
         source_path = PathWithJPointer(extracted_path)
 
     if source_path.fieldpath:
-        extracted_path = source_path.filepath.parent / f"{source_path.filepath.stem}.extracted.yaml"
+        extracted_path = extracted_path_of(source_path.filepath)
         print(f"only a portion of yaml need to be resolved, extract into {extracted_path}", file=sys.stderr)
         raw_source_json = load_ExYAML(source_path, True)
         raw_source_str = yaml.dump(raw_source_json, Dumper=ExYAMLDumper, sort_keys=False)
@@ -2441,7 +2484,13 @@ def to_resolved(source_path: Union[str, Path, PathWithJPointer, PathWithXPointer
 
     source_path = source_path.filepath
 
-    resolved_path = source_path.parent / f"{source_path.stem}.resolved.yaml"
+    resolved_path = resolved_path_of(source_path)
+    if reuse:
+        reason = _stale_reason(resolved_path)
+        if reason is None:
+            print(f"reuse {resolved_path}, its dependencies are unchanged", file=sys.stderr)
+            return str(resolved_path)
+        print(f"cannot reuse {resolved_path} ({reason})", file=sys.stderr)
     print(f"resolve {source_path} -> {resolved_path}", file=sys.stderr)
 
     original = YAMLWatcher(source_path)
@@ -2453,6 +2502,11 @@ def to_resolved(source_path: Union[str, Path, PathWithJPointer, PathWithXPointer
 
     if original.data is None:
         return ""
+
+    if isinstance(original.data, dict):
+        # a list rather than a map keyed by path, because rosparam would treat the "/" in paths as namespaces
+        depends = sorted({*original.mtimes.keys(), source_path.resolve()})
+        original.data["$monoparam_depends"] = [{"path": str(p), "sha256": _sha256(p)} for p in depends]
 
     resolved = YAMLWatcher(resolved_path)
     resolved.loader.all_includes[resolved.path] = cast(SourcedJSON, original.data)
