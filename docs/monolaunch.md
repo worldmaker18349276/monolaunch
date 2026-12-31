@@ -289,7 +289,7 @@ Important points:
 
 - **Values are read during generation.** Parameters cannot be read back after `set_param`/`load_param`, because the actual parameters are set during the launch phase. Instead, extract the data from the yaml file and set it as a parameter, as above.
 - **`set_param` is frozen at generation, `load_param` is not.** `load_param` loads the yaml file during the launch phase, so you can edit that file and relaunch without regenerating. A value passed through `get_value` into `set_param` (or into env/args) will not change until you generate again.
-- **`!resource` values return the original uri.** Local file uris are rewritten on the parameter server so that remote nodes can reach the synchronized resource (see [Resource](#resource)), but `get_value` gives you the original string.
+- **`!resource` values return the original uri.** Local file uris are rewritten on the parameter server so that remote nodes can reach the synchronized resource (see [Resource](#resource)), but `get_value` gives you the original string. A plain string looks the same, so if you use the value as a path, get it by `get_value(link, Resource)`. It returns a `Resource` (`.uri`, `/` to append a path, and `.need_sync()` to tell whether it is a local file that has to be synchronized), and raises `TypeError` if the value is not tagged with `!resource`. Then the meaning is clear: `file://` is a path on the local machine, and `ros_home://` is a path on the machine that uses it. `monolaunch.monoparam.retrieve_resource(resource)` resolves it on the local machine.
 - **Don't read the whole file.** Getting a value from the root resolves all contents in depth:
   ```python
   userconfig = get_value("file/path/to/userconfig.yaml", dict)
@@ -370,6 +370,23 @@ The source code is transferred to and executed on the machine the node runs on, 
 - A module imported at the top of the file is captured and turns the function into a closure. Import inside the function, or use `__import__`.
 
 <!-- TODO: this should be our responsibility -->
+
+### Resolve uris in arguments
+
+A node is supposed to resolve resource uris (`ros_home://`, `package://`, `file://`) by itself. For a program that only accepts paths, use the launch prefix `resolve_args`, which replaces uris of the given resources in the arguments with absolute paths. It can also create directories, like `mkdir -p`:
+
+```python
+op_dir = get_value(config / "op_dir", Resource)  # op_dir: !resource ros_home://op
+bag = op_dir / "data.bag"
+with node(name="record", pkg="rosbag", type="record", args=["-O", bag.uri, "/topic"],
+          launch_prefix=resolve_args(bag, mkdirs=[op_dir])):
+    pass
+```
+
+- Only `Resource` is accepted, not a string, because it is ambiguous where `file://` of a plain string is.
+- Uris are resolved on the machine the node runs on. `file://` is a path on the local machine, so it is an error if the node runs on another machine.
+- Each uri must be an argument of the node, either `<uri>` or `<name>:=<uri>`. Otherwise the node fails to start.
+- Only arguments are supported. A node still has to resolve uris in its parameters.
 
 
 ## Logger

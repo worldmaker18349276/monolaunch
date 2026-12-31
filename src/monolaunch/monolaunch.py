@@ -42,11 +42,11 @@ __all__ = [
     "group", "node", "include", "master",
     "set_param", "load_param", "get_value",
     "PathWithJPointer", "TypedPathWithJPointer",
-    "Link", "TypedLink",
+    "Link", "TypedLink", "Resource",
     "load_logger", "set_logger",
     "remap", "set_env",
     "machine",
-    "env", "find", "anon", "ns", "dirname", "launch_prefix",
+    "env", "find", "anon", "ns", "dirname", "launch_prefix", "resolve_args",
     "as_bool", "set_strict",
 ]
 
@@ -151,6 +151,14 @@ class FilePathNotAbsoluteError(Exception):
     
     def __str__(self):
         return f"param file path must be absolute path, got: {self.path}, you may want to use dirname()"
+
+class LocalUriOnRemoteError(Exception):
+    def __init__(self, uri: str, address: str):
+        self.uri = uri
+        self.address = address
+
+    def __str__(self):
+        return f"{self.uri!r} is a path on this machine, but the node runs on {self.address}, you may want to use ros_home://"
 
 class LoopRemapError(Exception):
     def __init__(self, name: str):
@@ -313,7 +321,7 @@ class Ctx:
         self.param_include_state = True
 
     # TODO: resolve !resource -> Path
-    def get_value(self, link: TypedPathWithJPointer, allow_attrs: bool = True) -> JSON:
+    def get_value(self, link: TypedPathWithJPointer, allow_attrs: bool = True, keep_resource: bool = False) -> Union[JSON, Resource]:
         if not link.filepath.is_absolute():
             raise FilePathNotAbsoluteError(link.filepath)
         tmp_param_node = self.param_loader.load(link.filepath)
@@ -363,6 +371,8 @@ class Ctx:
 
         else:
             res = self.param_loader.resolve_all(tmp_param_node)
+            if keep_resource and type_keys[0] == "scalar" and isinstance(type_keys[1], Resource):
+                return Resource(cast(str, res))
             return res
 
     # remap
@@ -743,8 +753,16 @@ JsonValueT = TypeVar("JsonValueT", Type[None], bool, int, float, str, List[JSON]
 def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer]) -> JSON: ...
 @overload
 def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer], expected_type: Type[JsonValueT]) -> JsonValueT: ...
+@overload
+def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer], expected_type: Type[Resource]) -> Resource: ...
 
-def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer], expected_type: Optional[Type[JSON]] = None) -> JSON: # pyright: ignore[reportInconsistentOverload]
+def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer], expected_type: Optional[Type[Any]] = None) -> Any: # pyright: ignore[reportInconsistentOverload]
+    """
+    get value from yaml during generation.
+
+    a !resource value is a str of its uri by default, which is indistinguishable from a plain string.
+    if it will be used as a path, use `get_value(link, Resource)`, it raises TypeError for a plain string.
+    """
     if isinstance(link, TypedPathWithJPointer):
         pass
     elif isinstance(link, PathWithJPointer):
@@ -756,7 +774,7 @@ def get_value(link: Union[str, Path, PathWithJPointer, TypedPathWithJPointer], e
     else:
         raise TypeError(type(link))
 
-    res = ctx().get_value(link)
+    res = ctx().get_value(link, keep_resource=expected_type is Resource)
     if expected_type is not None and type(res) != expected_type:
         raise TypeError(
             f"field {link} ({type(res).__name__})"
@@ -850,6 +868,44 @@ def launch_prefix(prefix_func: Callable[..., None]):
         return ["rosrun", "monolaunch", "launch_prefix.py", name, code, str(len(args)), *args]
     
     return wrapped_prefix_func
+
+def resolve_args(*resources: Resource, mkdirs: Sequence[Resource] = ()) -> List[str]:
+    """
+    a launch-prefix to resolve URIs of resources (ros_home://, package://, file://) in arguments of a node
+    to absolute paths, for programs which don't know them.
+
+    it runs on the machine of the node, so it must be called under the same machine as the node.
+    file:// is a path on this machine, so it is an error if the node runs on another machine.
+    str is not accepted, because it is ambiguous whether file:// is a path on this machine.
+
+    resources: resources to resolve, uri of each one must be an argument of the node, in the form of `{uri}` or `{name}:={uri}`.
+    mkdirs: directories to create before the node starts, like `mkdir -p`.
+
+    only arguments are supported, parameters should be resolved by the node itself.
+
+    example:
+    ```
+    op_dir = get_value(config / "op_dir", Resource) # op_dir: !resource ros_home://op
+    bag = op_dir / "data.bag"
+    with node(name="record", pkg="rosbag", type="record", args=["-O", bag.uri, "/topic"],
+              launch_prefix=resolve_args(bag, mkdirs=[op_dir])):
+        pass
+    ```
+    """
+    machine = ctx().default_machine.machine
+    for resource in (*resources, *mkdirs):
+        if not isinstance(resource, Resource): # pyright: ignore[reportUnnecessaryIsInstance]
+            raise TypeError(f"expect Resource, got {type(resource).__name__}: {resource!r}, you may want to use get_value(link, Resource)")
+        uri = resource.uri
+        if not uri.startswith(("ros_home://", "package://", "file:///")):
+            raise monoparam.InvalidUriError(uri)
+        if resource.need_sync() and not machine.is_local():
+            raise LocalUriOnRemoteError(uri, machine.address)
+    return [
+        "rosrun", "monolaunch", "resolve_args.py",
+        str(len(resources)), *(r.uri for r in resources),
+        str(len(mkdirs)), *(r.uri for r in mkdirs),
+    ]
 
 def group(ns: str = "") -> Group:
     if ns.startswith("/"):

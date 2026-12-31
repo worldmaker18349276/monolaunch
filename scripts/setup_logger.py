@@ -155,7 +155,7 @@ def main():
     print(f"[setup_logger] generate ros logger config from parameter {fieldpath}")
     setup_logger(fieldpath)
     sys.argv = sys.argv[1:]
-    os.execv(sys.argv[0], sys.argv)
+    os.execvp(sys.argv[0], sys.argv) # it may be another launch-prefix, which starts with rosrun
 
 if __name__ == "__main__":
     main()

@@ -25,4 +25,4 @@ print(f"[launch_prefix.py] run {name}{args!r}, where\n{code}", file=sys.stderr)
 exec(code)
 exec(f"{name}{args!r}")
 
-os.execv(sys.argv[0], sys.argv)
+os.execvp(sys.argv[0], sys.argv) # it may be another launch-prefix, which starts with rosrun

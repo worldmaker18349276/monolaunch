@@ -248,13 +248,19 @@ def find_pkg(package_name: str) -> str:
     return package_path
 
 @raises(RosPackageNotFoundError, InvalidUriError)
-def retrieve_resource(uri: str) -> Path:
+def retrieve_resource(uri: Union[str, "Resource"]) -> Path:
     """
     retrieve actual path of resource URI:
     - file://{path_to_resource}                ->  $(pwd)/{path_to_resource}
     - package://{pkg_name}/{path_to_resource}  ->  $(rospack find pkg_name)/{path_to_resource}
     - ros_home://{path_to_resource}            ->  $ROS_HOME/{path_to_resource}
+
+    it is resolved on the machine calling this function. in a launch script, pass Resource instead of str
+    (see `get_value(link, Resource)`): a str may not come from !resource, then file:// is ambiguous.
     """
+    if isinstance(uri, Resource):
+        uri = uri.uri
+
     if uri.startswith("file://"):
         path = uri[len("file://"):]
         return (Path.cwd() / Path(path)).resolve()
@@ -319,6 +325,16 @@ class Resource:
         if context or "?" in uri:
             uri = f"{uri}?{context}"
         return uri
+
+    def need_sync(self) -> bool:
+        """
+        whether it is a local file (file://), which has to be synchronized to the machine using it.
+        package:// and ros_home:// are resolved on the machine using them.
+        """
+        return self.uri.startswith("file://")
+
+    def __truediv__(self, path: str) -> "Resource":
+        return Resource(self.uri + ("" if self.uri.endswith("/") else "/") + path, self.context)
 
     @staticmethod
     def create(path: Union[str, Path]) -> "Resource":
@@ -771,7 +787,7 @@ class SyncResourceManager:
             warnings.warn(ManualSyncResourceWarning(resource))
             return resource.uri
 
-        if not resource.uri.startswith("file://"):
+        if not resource.need_sync():
             return resource.uri
 
         machine = self.get_machine(resource)
@@ -821,7 +837,7 @@ class SyncResourceManager:
         attach machine to a synchronized resource URI or Include.
         """
         if isinstance(resource, Resource):
-            if not resource.uri.startswith("file://"):
+            if not resource.need_sync():
                 return resource
             return Resource(resource.uri, resource.context + (("runtime_machine", machine),))
         else:

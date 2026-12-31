@@ -13,6 +13,7 @@ install(PROGRAMS
   scripts/param_loader.py
   scripts/launch_converter.py
   scripts/launch_prefix.py
+  scripts/resolve_args.py
   scripts/setup_logger.py
   scripts/with_roscore.py
   scripts/exec.sh
